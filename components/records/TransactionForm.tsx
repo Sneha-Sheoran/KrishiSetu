@@ -233,6 +233,7 @@ export default function TransactionForm({
       setError(result.error)
       setLoading(false)
     } else {
+      router.refresh()
       router.push('/records/transactions')
     }
   }
