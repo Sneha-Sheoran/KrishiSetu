@@ -1,6 +1,9 @@
 import { createBrowserClient } from '@supabase/ssr'
 
 export function isSupabaseConfigured(): boolean {
+  if (process.env.NEXT_PUBLIC_USE_LOCAL_DB === 'true') {
+    return false
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   return !!(
@@ -153,9 +156,6 @@ class ClientQueryBuilder {
 
 export function createClient() {
   if (!isSupabaseConfigured()) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('Supabase is not configured. Local DB shim is disabled in production.')
-    }
     return {
       isShim: true,
       auth: {

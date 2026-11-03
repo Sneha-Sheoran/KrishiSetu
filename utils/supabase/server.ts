@@ -2,7 +2,10 @@ import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
 import { createLocalServerClient } from '@/lib/localAuthDb'
 
-function isSupabaseConfigured(): boolean {
+export function isSupabaseConfigured(): boolean {
+  if (process.env.USE_LOCAL_DB === 'true' || process.env.NEXT_PUBLIC_USE_LOCAL_DB === 'true') {
+    return false
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   return !!(
@@ -18,11 +21,11 @@ function isSupabaseConfigured(): boolean {
 
 export async function createClient(): Promise<any> {
   const cookieStore = await cookies()
+  const hasLocalSession = !!cookieStore.get('krishi_session')?.value
+  const hasSupabaseTokens = cookieStore.getAll().some(c => c.name.startsWith('sb-') && c.name.endsWith('-auth-token'))
 
-  if (!isSupabaseConfigured()) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('Supabase is not configured. Local DB shim is disabled in production.')
-    }
+  // Use local DB client if Supabase is not configured, OR if user signed in with local/demo session
+  if (!isSupabaseConfigured() || (hasLocalSession && !hasSupabaseTokens)) {
     return createLocalServerClient(cookieStore)
   }
 

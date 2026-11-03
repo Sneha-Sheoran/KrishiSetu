@@ -133,7 +133,9 @@ export interface LocalDbData {
   harvests: LocalHarvest[]
 }
 
-const DB_DIR = path.join(process.cwd(), 'data')
+const DB_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'krishisetu_data')
+  : path.join(process.cwd(), 'data')
 const DB_FILE = path.join(DB_DIR, 'local_db.json')
 
 const INITIAL_DATA: LocalDbData = {
@@ -683,10 +685,6 @@ export class LocalQueryBuilder implements PromiseLike<any> {
 }
 
 export function createLocalServerClient(cookieStore: any) {
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('Local DB shim is disabled in production.')
-  }
-
   return {
     auth: {
       async getUser() {
