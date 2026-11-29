@@ -6,10 +6,10 @@ import {
   History, 
   ArrowDownLeft, 
   ArrowUpRight, 
-  Calendar,
-  ChevronRight
+  Calendar
 } from 'lucide-react'
 import { getCrops, getHarvests, getTransactions } from '@/app/actions/records'
+import RecentTransactionsCard from '@/components/records/RecentTransactionsCard'
 
 export const dynamic = 'force-dynamic'
 
@@ -29,7 +29,7 @@ export default async function RecordsDashboardPage() {
     .filter((t) => t.direction === 'OUT')
     .reduce((sum, t) => sum + (Number(t.amount) || 0), 0)
 
-  const recentTransactions = transactions.slice(0, 4)
+  const recentTransactions = transactions.slice(0, 5)
   const recentHarvests = harvests.slice(0, 4)
 
   return (
@@ -234,51 +234,7 @@ export default async function RecordsDashboardPage() {
           </div>
 
           {/* Recent Transactions List */}
-          <div className="bg-white rounded-2xl shadow-sm border border-emerald-100 overflow-hidden">
-            <div className="border-b p-4 bg-emerald-50/50 flex justify-between items-center">
-              <h3 className="font-bold text-emerald-950 text-sm">Recent Transactions</h3>
-              <Link
-                href="/records/transactions"
-                className="text-xs text-emerald-700 hover:underline flex items-center gap-0.5"
-              >
-                All <ChevronRight className="w-3 h-3" />
-              </Link>
-            </div>
-
-            <div className="p-4">
-              {recentTransactions.length === 0 ? (
-                <p className="text-center py-6 text-gray-400 text-xs">
-                  No transactions recorded yet.
-                </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {recentTransactions.map((tx) => (
-                    <div 
-                      key={tx.id}
-                      className="flex items-center justify-between p-2.5 rounded-lg border border-gray-100 hover:bg-gray-50 transition"
-                    >
-                      <div className="flex items-center gap-2.5 overflow-hidden pr-2">
-                        <div className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                          tx.direction === 'IN' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
-                        }`}>
-                          {tx.direction === 'IN' ? <ArrowDownLeft className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
-                        </div>
-                        <div className="truncate">
-                          <p className="font-bold text-gray-900 text-xs truncate">{tx.category}</p>
-                          <p className="text-[10px] text-gray-400">{tx.transaction_date}</p>
-                        </div>
-                      </div>
-                      <span className={`font-extrabold text-xs whitespace-nowrap ${
-                        tx.direction === 'IN' ? 'text-emerald-700' : 'text-rose-600'
-                      }`}>
-                        {tx.direction === 'IN' ? '+' : '-'} ₹{Number(tx.amount).toLocaleString('en-IN')}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
+          <RecentTransactionsCard transactions={recentTransactions} />
         </div>
       </div>
     </div>

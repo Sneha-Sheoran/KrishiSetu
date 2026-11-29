@@ -133,7 +133,7 @@ export interface LocalDbData {
   harvests: LocalHarvest[]
 }
 
-const DB_DIR = process.env.VERCEL
+export const DB_DIR = process.env.VERCEL
   ? path.join('/tmp', 'krishisetu_data')
   : path.join(process.cwd(), 'data')
 const DB_FILE = path.join(DB_DIR, 'local_db.json')
@@ -686,6 +686,7 @@ export class LocalQueryBuilder implements PromiseLike<any> {
 
 export function createLocalServerClient(cookieStore: any) {
   return {
+    __isLocalClient: true as const,
     auth: {
       async getUser() {
         const sessionCookie = cookieStore.get('krishi_session')
@@ -904,20 +905,31 @@ export function getTransactionsByFarmer(farmerId: string): LocalTransaction[] {
   const txList = (db.farm_transactions && db.farm_transactions.length > 0) ? db.farm_transactions : (db.transactions || [])
   return txList
     .filter((t: any) => String(t.farmer_id) === String(farmerId) && t.direction)
-    .sort((a: any, b: any) => new Date(b.transaction_date).getTime() - new Date(a.transaction_date).getTime() || new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .sort((a: any, b: any) => {
+      const dateDiff = new Date(b.transaction_date || 0).getTime() - new Date(a.transaction_date || 0).getTime()
+      if (dateDiff !== 0) return dateDiff
+      return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+    })
 }
 
-export function addTransactionForFarmer(tx: Omit<LocalTransaction, 'id' | 'created_at'>): LocalTransaction {
+export function addTransactionForFarmer(
+  tx: Omit<LocalTransaction, 'id' | 'created_at'> & Partial<Pick<LocalTransaction, 'id' | 'created_at'>>
+): LocalTransaction {
   const db = getLocalDb()
   const newTx: LocalTransaction = {
-    id: crypto.randomUUID(),
-    created_at: new Date().toISOString(),
+    id: tx.id || crypto.randomUUID(),
+    created_at: tx.created_at || new Date().toISOString(),
     ...tx
   }
   if (!Array.isArray(db.farm_transactions)) {
     db.farm_transactions = []
   }
-  db.farm_transactions.unshift(newTx)
+  const existingIdx = db.farm_transactions.findIndex((item) => String(item.id) === String(newTx.id))
+  if (existingIdx >= 0) {
+    db.farm_transactions[existingIdx] = newTx
+  } else {
+    db.farm_transactions.unshift(newTx)
+  }
   saveLocalDb(db)
   return newTx
 }

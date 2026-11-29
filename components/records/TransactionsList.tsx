@@ -268,22 +268,42 @@ export default function TransactionsList({ transactions }: TransactionsListProps
 
       {/* Receipt Image Modal */}
       {selectedReceipt && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl relative">
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setSelectedReceipt(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl relative"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="p-4 border-b flex justify-between items-center bg-gray-50">
               <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-emerald-600" />
                 Scanned Receipt Attachment
               </h4>
               <button
+                type="button"
                 onClick={() => setSelectedReceipt(null)}
-                className="p-1 hover:bg-gray-200 rounded-lg text-gray-500"
+                className="p-1 hover:bg-gray-200 rounded-lg text-gray-500 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="p-4 max-h-[75vh] overflow-auto flex items-center justify-center bg-gray-900/5">
-              <img src={selectedReceipt} alt="Receipt preview" className="max-w-full rounded-xl object-contain shadow-sm" />
+              <img
+                src={selectedReceipt}
+                alt="Receipt preview"
+                onError={(e) => {
+                  const target = e.currentTarget
+                  target.style.display = 'none'
+                  const fallback = target.nextElementSibling as HTMLElement | null
+                  if (fallback) fallback.style.display = 'block'
+                }}
+                className="max-w-full rounded-xl object-contain shadow-sm"
+              />
+              <p className="text-sm text-gray-500 py-8 text-center hidden">
+                Unable to load receipt image preview.
+              </p>
             </div>
           </div>
         </div>

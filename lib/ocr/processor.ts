@@ -1,5 +1,6 @@
 import { preprocessReceiptImage } from './imagePreprocessor';
 import { extractWithGeminiVision } from './geminiEngine';
+import { parseMandiReceiptText } from './mandiParser';
 import type { ExtractedReceiptData } from './types';
 
 function withTimeout<T>(
@@ -27,6 +28,48 @@ function withTimeout<T>(
       }
     );
   });
+}
+
+async function runTesseractOCR(
+  processedBuffer: Buffer,
+  cleanBuffer?: Buffer
+): Promise<ExtractedReceiptData> {
+  const { createWorker } = await import('tesseract.js');
+  const worker = await createWorker('eng');
+  try {
+    const primary = await worker.recognize(processedBuffer);
+    const primaryText = primary?.data?.text || '';
+    const primaryConf = Number(primary?.data?.confidence ?? 0);
+    const primaryParsed = parseMandiReceiptText(primaryText, primaryConf);
+
+    const hasPrimaryAmount = primaryParsed.net_amount !== null || primaryParsed.gross_amount !== null;
+    if (cleanBuffer && (!hasPrimaryAmount || !primaryParsed.commodity || primaryText.trim().length < 25)) {
+      const secondary = await worker.recognize(cleanBuffer);
+      const secondaryText = secondary?.data?.text || '';
+      const secondaryConf = Number(secondary?.data?.confidence ?? 0);
+      const secondaryParsed = parseMandiReceiptText(secondaryText, secondaryConf);
+
+      const primaryScore =
+        (hasPrimaryAmount ? 3 : 0) +
+        (primaryParsed.commodity ? 2 : 0) +
+        Object.keys(primaryParsed.field_confidences || {}).length +
+        primaryParsed.confidence / 100;
+      const hasSecondaryAmount = secondaryParsed.net_amount !== null || secondaryParsed.gross_amount !== null;
+      const secondaryScore =
+        (hasSecondaryAmount ? 3 : 0) +
+        (secondaryParsed.commodity ? 2 : 0) +
+        Object.keys(secondaryParsed.field_confidences || {}).length +
+        secondaryParsed.confidence / 100;
+
+      if (secondaryScore > primaryScore) {
+        return secondaryParsed;
+      }
+    }
+
+    return primaryParsed;
+  } finally {
+    await worker.terminate();
+  }
 }
 
 function calculateFinalConfidence(
@@ -58,8 +101,8 @@ function calculateFinalConfidence(
       ) / values.length;
 
     confidence = Math.round(
-      confidence * 0.5 +
-        average * 0.5
+      confidence * 0.55 +
+        average * 0.45
     );
   }
 
@@ -123,6 +166,8 @@ export async function processReceiptPipeline(
   );
 
   const {
+    processedBuffer,
+    cleanBuffer,
     qualityScore,
     warnings,
   } = await withTimeout(
@@ -145,7 +190,7 @@ export async function processReceiptPipeline(
   }
 
   // ==================================================
-  // STEP 2 — CHECK GEMINI API KEY
+  // STEP 2 — OCR EXTRACTION (Gemini Vision -> Tesseract fallback)
   // ==================================================
 
   const hasGeminiKey = Boolean(
@@ -154,69 +199,42 @@ export async function processReceiptPipeline(
     process.env.GOOGLE_GENAI_API_KEY
   );
 
-  if (!hasGeminiKey) {
-    throw new Error(
-      'GEMINI_API_KEY is not configured. ' +
-        'Add GEMINI_API_KEY to .env.local ' +
-        'and restart the development server.'
+  let extractedData: ExtractedReceiptData;
+
+  if (hasGeminiKey) {
+    console.log(
+      '[OCR Pipeline] Step 2: sending receipt to Gemini Vision...'
     );
-  }
-
-  console.log(
-    '[OCR Pipeline] Gemini API key detected.'
-  );
-
-  // ==================================================
-  // STEP 3 — GEMINI VISION OCR
-  // ==================================================
-
-  console.log(
-    '[OCR Pipeline] Step 2: sending receipt to Gemini Vision...'
-  );
-
-  let extractedData:
-    ExtractedReceiptData;
-
-  try {
-    /*
-     * IMPORTANT:
-     *
-     * Do NOT wrap this in another 50-second timeout.
-     *
-     * geminiEngine.ts now controls:
-     * - request timeout
-     * - AbortController cancellation
-     * - retries
-     * - fallback model
-     *
-     * Adding another timeout here was causing:
-     *
-     * "Gemini Vision OCR timed out after 50 seconds"
-     *
-     * while Gemini was still running.
-     */
-    extractedData =
-      await extractWithGeminiVision(
-        imageBuffer,
-        originalMimeType
+    try {
+      extractedData =
+        await extractWithGeminiVision(
+          imageBuffer,
+          originalMimeType
+        );
+      console.log(
+        '[OCR Pipeline] Gemini extraction successful.'
       );
-
-  } catch (error) {
-    console.error(
-      '[OCR Pipeline] Gemini failed:',
-      error
+    } catch (error) {
+      console.warn(
+        '[OCR Pipeline] Gemini failed, falling back to local Tesseract OCR:',
+        error
+      );
+      extractedData = await withTimeout(
+        runTesseractOCR(processedBuffer, cleanBuffer),
+        25_000,
+        'Tesseract OCR'
+      );
+    }
+  } else {
+    console.log(
+      '[OCR Pipeline] No Gemini API key configured; using local Tesseract OCR fallback.'
     );
-
-    throw new Error(
-      error instanceof Error
-        ? `Gemini OCR failed: ${error.message}`
-        : 'Gemini OCR failed.'
+    extractedData = await withTimeout(
+      runTesseractOCR(processedBuffer, cleanBuffer),
+      25_000,
+      'Tesseract OCR'
     );
   }
-
-  console.log(
-    '[OCR Pipeline] Gemini extraction successful.'
-  );
 
   // ==================================================
   // STEP 4 — FINAL CONFIDENCE
@@ -262,33 +280,32 @@ export async function processReceiptPipeline(
   // STEP 6 — DETERMINE STATUS
   // ==================================================
 
+  const hasAmount =
+    extractedData.net_amount !== null ||
+    extractedData.gross_amount !== null;
+  const hasCommodity = Boolean(
+    extractedData.commodity && String(extractedData.commodity).trim()
+  );
+  const hasReadableText = Boolean(
+    extractedData.raw_text && extractedData.raw_text.trim().length >= 25
+  );
+
   let status:
     | 'CONFIDENT'
     | 'NEEDS_REVIEW'
     | 'POOR_QUALITY' =
     'NEEDS_REVIEW';
 
-  /*
-   * CONFIDENT:
-   *
-   * High OCR confidence AND
-   * printed quantity/rate/gross
-   * arithmetic was verified.
-   */
   if (
-    extractedData.confidence >= 85 &&
-    extractedData.math_verified === true
+    extractedData.confidence >= 80 &&
+    (extractedData.math_verified === true || (hasAmount && hasCommodity))
   ) {
     status = 'CONFIDENT';
-  }
-
-  /*
-   * POOR QUALITY:
-   *
-   * Very low confidence.
-   */
-  else if (
-    extractedData.confidence < 50
+  } else if (
+    extractedData.confidence < 45 &&
+    !hasAmount &&
+    !hasCommodity &&
+    !hasReadableText
   ) {
     status = 'POOR_QUALITY';
   }

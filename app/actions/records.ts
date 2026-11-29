@@ -196,9 +196,13 @@ export async function addCrop(formData: FormData): Promise<{ success?: boolean; 
   }
 
   revalidatePath('/records')
+  revalidatePath('/[locale]/records', 'page')
   revalidatePath('/records/add-crop')
+  revalidatePath('/[locale]/records/add-crop', 'page')
   revalidatePath('/records/add-harvest')
+  revalidatePath('/[locale]/records/add-harvest', 'page')
   revalidatePath('/records/transaction')
+  revalidatePath('/[locale]/records/transaction', 'page')
 
   return { success: true, data: insertedCrop as CropItem }
 }
@@ -292,7 +296,9 @@ export async function addHarvest(formData: FormData): Promise<{ success?: boolea
   }
 
   revalidatePath('/records')
+  revalidatePath('/[locale]/records', 'page')
   revalidatePath('/records/add-harvest')
+  revalidatePath('/[locale]/records/add-harvest', 'page')
 
   return { success: true, data: insertedHarvest as HarvestItem }
 }
@@ -344,9 +350,12 @@ export async function getTransactions(): Promise<TransactionItem[]> {
 
   // Sort by transaction_date desc, tie-break with created_at desc
   combined.sort((a, b) => {
-    const tA = new Date(a.transaction_date || a.created_at || 0).getTime()
-    const tB = new Date(b.transaction_date || b.created_at || 0).getTime()
-    return tB - tA
+    const dA = new Date(a.transaction_date || 0).getTime()
+    const dB = new Date(b.transaction_date || 0).getTime()
+    if (dB !== dA) return dB - dA
+    const cA = new Date(a.created_at || 0).getTime()
+    const cB = new Date(b.created_at || 0).getTime()
+    return cB - cA
   })
 
   const crops = await getCrops()
@@ -397,7 +406,20 @@ export async function addTransaction(formData: FormData): Promise<{ success?: bo
 
   const description = ((formData.get('description') as string) || '').trim() || null
   const relatedCropId = ((formData.get('related_crop_id') as string) || '').trim() || null
-  const receiptImageUrl = ((formData.get('receipt_image_url') as string) || '').trim() || null
+
+  const rawReceiptUrl = ((formData.get('receipt_image_url') as string) || '').trim()
+  let receiptImageUrl = rawReceiptUrl && !rawReceiptUrl.startsWith('blob:') ? rawReceiptUrl : null
+
+  const receiptFile = formData.get('receipt_file')
+  if (!receiptImageUrl && receiptFile instanceof File && receiptFile.size > 0) {
+    try {
+      const { saveReceiptFile } = await import('@/lib/receiptStorage')
+      const saved = await saveReceiptFile(receiptFile, user.id)
+      receiptImageUrl = saved.url
+    } catch (fileErr: any) {
+      return { error: fileErr?.message || 'Failed to save receipt image.' }
+    }
+  }
 
   const rawSource = (formData.get('source') as string)?.trim().toLowerCase()
   const source = rawSource === 'ocr' ? 'ocr' : 'manual'
@@ -425,10 +447,11 @@ export async function addTransaction(formData: FormData): Promise<{ success?: bo
     ocr_metadata: ocrMetadata
   }
 
+  const isLocalClient = Boolean((supabase as any).__isLocalClient)
   let insertedTx: any = null
   let insertError: any = null
 
-  // 1. Try standard Supabase client
+  // 1. Try primary client (Supabase or LocalDB)
   try {
     const { data, error } = await supabase
       .from('farm_transactions')
@@ -444,8 +467,8 @@ export async function addTransaction(formData: FormData): Promise<{ success?: bo
     insertError = err
   }
 
-  // 2. If failed and adminClient is configured (e.g. RLS blocked standard client)
-  if (!insertedTx && process.env.SUPABASE_SERVICE_ROLE_KEY && process.env.NEXT_PUBLIC_SUPABASE_URL) {
+  // 2. If remote client failed and adminClient is configured (e.g. RLS blocked standard client)
+  if (!isLocalClient && !insertedTx && process.env.SUPABASE_SERVICE_ROLE_KEY && process.env.NEXT_PUBLIC_SUPABASE_URL) {
     try {
       const { createClient: createAdminClient } = await import('@supabase/supabase-js')
       const adminClient = createAdminClient(
@@ -467,16 +490,22 @@ export async function addTransaction(formData: FormData): Promise<{ success?: bo
     }
   }
 
-  // 3. Always also persist to local DB storage so transactions are never lost even if Supabase table is missing
-  try {
-    const { addTransactionForFarmer } = await import('@/lib/localAuthDb')
-    const localTx = addTransactionForFarmer(newTxData)
-    if (!insertedTx) {
-      insertedTx = localTx
-      insertError = null
+  // 3. Persist/mirror to local DB storage without creating duplicate records
+  if (!isLocalClient || !insertedTx) {
+    try {
+      const { addTransactionForFarmer } = await import('@/lib/localAuthDb')
+      const localTx = addTransactionForFarmer(
+        insertedTx
+          ? { ...newTxData, id: insertedTx.id, created_at: insertedTx.created_at }
+          : newTxData
+      )
+      if (!insertedTx) {
+        insertedTx = localTx
+        insertError = null
+      }
+    } catch (localErr) {
+      console.warn('Local storage persistence warning:', localErr)
     }
-  } catch (localErr) {
-    console.warn('Local storage persistence warning:', localErr)
   }
 
   if (insertError && !insertedTx) {
@@ -485,8 +514,12 @@ export async function addTransaction(formData: FormData): Promise<{ success?: bo
   }
 
   revalidatePath('/records')
+  revalidatePath('/[locale]/records', 'page')
   revalidatePath('/records/transaction')
+  revalidatePath('/[locale]/records/transaction', 'page')
   revalidatePath('/records/transactions')
+  revalidatePath('/[locale]/records/transactions', 'page')
+  revalidatePath('/[locale]/dashboard', 'page')
 
   return { success: true, data: insertedTx as TransactionItem }
 }

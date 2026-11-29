@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useRouter } from '@/i18n/routing'
 import { Link } from '@/i18n/routing'
 import { 
@@ -14,7 +14,9 @@ import {
   ArrowDownLeft, 
   ArrowUpRight, 
   RefreshCw,
-  Sparkles
+  Sparkles,
+  Paperclip,
+  X
 } from 'lucide-react'
 import { addTransaction, CropItem } from '@/app/actions/records'
 
@@ -44,6 +46,29 @@ const INCOME_CATEGORIES = [
   'Other Income'
 ]
 
+function normalizeDateToISO(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const trimmed = String(raw).trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed
+  }
+  const dmyMatch = trimmed.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$/)
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1])
+    const month = Number(dmyMatch[2])
+    let year = Number(dmyMatch[3])
+    if (year < 100) year += 2000
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    }
+  }
+  const parsed = new Date(trimmed)
+  if (!isNaN(parsed.getTime())) {
+    return parsed.toISOString().split('T')[0]
+  }
+  return null
+}
+
 export default function TransactionForm({
   crops,
   defaultMode = 'manual',
@@ -55,9 +80,10 @@ export default function TransactionForm({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // OCR Scan States
+  // OCR & Receipt States
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
+  const [uploadedReceiptUrl, setUploadedReceiptUrl] = useState<string | null>(null)
   const [ocrStatus, setOcrStatus] = useState<'IDLE' | 'PROCESSING' | 'SUCCESS' | 'POOR_QUALITY'>('IDLE')
   const [ocrResult, setOcrResult] = useState<any>(null)
   const [ocrError, setOcrError] = useState<string | null>(null)
@@ -73,6 +99,14 @@ export default function TransactionForm({
   const [description, setDescription] = useState<string>('')
   const [source, setSource] = useState<'manual' | 'ocr'>('manual')
 
+  useEffect(() => {
+    return () => {
+      if (preview && preview.startsWith('blob:')) {
+        URL.revokeObjectURL(preview)
+      }
+    }
+  }, [preview])
+
   // Keep category in sync when direction changes if using default lists
   const handleDirectionChange = (newDir: 'IN' | 'OUT') => {
     setDirection(newDir)
@@ -87,16 +121,55 @@ export default function TransactionForm({
     }
   }
 
+  const handleClearReceipt = () => {
+    if (preview && preview.startsWith('blob:')) {
+      URL.revokeObjectURL(preview)
+    }
+    setFile(null)
+    setPreview(null)
+    setUploadedReceiptUrl(null)
+    setOcrResult(null)
+    setOcrStatus('IDLE')
+    setOcrError(null)
+    setOcrWarningMessage(null)
+    setSource('manual')
+  }
+
   // Handle image file selection
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setOcrError(null)
     setOcrWarningMessage(null)
+    setError(null)
     if (e.target.files && e.target.files[0]) {
       const selected = e.target.files[0]
+      if (preview && preview.startsWith('blob:')) {
+        URL.revokeObjectURL(preview)
+      }
       setFile(selected)
       setPreview(URL.createObjectURL(selected))
+      setUploadedReceiptUrl(null)
+      setOcrResult(null)
       setOcrStatus('IDLE')
     }
+  }
+
+  const uploadReceiptIfNeeded = async (receiptFile: File): Promise<string> => {
+    if (uploadedReceiptUrl) {
+      return uploadedReceiptUrl
+    }
+    const uploadData = new FormData()
+    uploadData.append('receipt', receiptFile)
+
+    const res = await fetch('/api/records/receipts', {
+      method: 'POST',
+      body: uploadData
+    })
+    const json = await res.json().catch(() => null)
+    if (!res.ok || !json?.url) {
+      throw new Error(json?.error || 'Failed to save receipt image. Please try again.')
+    }
+    setUploadedReceiptUrl(json.url)
+    return json.url as string
   }
 
   // Trigger OCR extraction
@@ -131,9 +204,13 @@ export default function TransactionForm({
       const extracted = json.data || {}
       const confidence = Number(extracted.confidence ?? 0)
       const amountVal = extracted.net_amount ?? extracted.gross_amount
-      const hasAmount = amountVal != null && !isNaN(Number(amountVal))
+      const hasAmount = amountVal != null && !isNaN(Number(amountVal)) && Number(amountVal) > 0
       const hasCommodity = extracted.commodity != null && String(extracted.commodity).trim().length > 0
-      const isRealExtraction = status !== 'POOR_QUALITY' && confidence >= 40 && (hasAmount || hasCommodity)
+      const hasUsefulMeta = Boolean(extracted.market || extracted.receipt_date || extracted.receipt_number)
+      const hasReadableText = Boolean(extracted.raw_text && String(extracted.raw_text).trim().length >= 25)
+      const isRealExtraction =
+        status !== 'POOR_QUALITY' &&
+        (hasAmount || hasCommodity || hasUsefulMeta || (confidence >= 40 && hasReadableText))
 
       setOcrResult(extracted)
 
@@ -142,18 +219,31 @@ export default function TransactionForm({
         setOcrWarningMessage(null)
         setSource('ocr')
 
-        // Mandi auction/sale slips represent income
-        setDirection('IN')
-        setCategory('Crop Sale')
+        const commLower = String(extracted.commodity || '').toLowerCase()
+        if (['urea', 'dap', 'npk', 'fertilizer'].includes(commLower)) {
+          setDirection('OUT')
+          setCategory('Fertilizer')
+        } else if (commLower === 'seeds') {
+          setDirection('OUT')
+          setCategory('Seeds')
+        } else if (commLower === 'pesticide') {
+          setDirection('OUT')
+          setCategory('Pesticide')
+        } else {
+          // Mandi auction/sale slips represent income
+          setDirection('IN')
+          setCategory('Crop Sale')
+        }
 
         // Pre-fill amount from net_amount or gross_amount
         if (hasAmount) {
           setAmount(String(amountVal))
         }
 
-        // Pre-fill date
-        if (extracted.receipt_date) {
-          setDate(extracted.receipt_date)
+        // Pre-fill date (normalized to YYYY-MM-DD for <input type="date">)
+        const normalizedDate = normalizeDateToISO(extracted.receipt_date)
+        if (normalizedDate) {
+          setDate(normalizedDate)
         }
 
         // Pre-fill description
@@ -173,13 +263,15 @@ export default function TransactionForm({
         }
         if (descParts.length > 0) {
           setDescription(descParts.join(' • '))
+        } else if (hasReadableText) {
+          const summary = String(extracted.raw_text).replace(/\s+/g, ' ').trim().slice(0, 120)
+          if (summary) setDescription(summary)
         }
 
         // Attempt to auto-match related crop
         if (extracted.commodity && crops.length > 0) {
-          const commLower = String(extracted.commodity).toLowerCase()
-          const matched = crops.find(c => 
-            commLower.includes(c.crop_name.toLowerCase()) || 
+          const matched = crops.find(c =>
+            commLower.includes(c.crop_name.toLowerCase()) ||
             c.crop_name.toLowerCase().includes(commLower)
           )
           if (matched) {
@@ -209,32 +301,41 @@ export default function TransactionForm({
     setLoading(true)
     setError(null)
 
-    const formData = new FormData()
-    formData.append('direction', direction)
-    formData.append('amount', amount)
-    formData.append('category', category)
-    formData.append('transaction_date', date)
-    formData.append('description', description)
-    formData.append('source', source)
-    if (relatedCropId) {
-      formData.append('related_crop_id', relatedCropId)
-    }
-    if (preview) {
-      // In local/demo mode, we store data preview reference
-      formData.append('receipt_image_url', preview)
-    }
-    if (ocrResult) {
-      formData.append('ocr_metadata', JSON.stringify(ocrResult))
-    }
+    try {
+      let persistentReceiptUrl = uploadedReceiptUrl
+      if (file && !persistentReceiptUrl) {
+        persistentReceiptUrl = await uploadReceiptIfNeeded(file)
+      }
 
-    const result = await addTransaction(formData)
+      const formData = new FormData()
+      formData.append('direction', direction)
+      formData.append('amount', amount)
+      formData.append('category', category)
+      formData.append('transaction_date', date)
+      formData.append('description', description)
+      formData.append('source', source)
+      if (relatedCropId) {
+        formData.append('related_crop_id', relatedCropId)
+      }
+      if (persistentReceiptUrl) {
+        formData.append('receipt_image_url', persistentReceiptUrl)
+      }
+      if (ocrResult) {
+        formData.append('ocr_metadata', JSON.stringify(ocrResult))
+      }
 
-    if (result?.error) {
-      setError(result.error)
+      const result = await addTransaction(formData)
+
+      if (result?.error) {
+        setError(result.error)
+        setLoading(false)
+      } else {
+        router.push('/records')
+        router.refresh()
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save transaction and receipt. Please try again.')
       setLoading(false)
-    } else {
-      router.refresh()
-      router.push('/records/transactions')
     }
   }
 
@@ -360,14 +461,8 @@ export default function TransactionForm({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setFile(null)
-                        setPreview(null)
-                        setOcrResult(null)
-                        setOcrStatus('IDLE')
-                        setOcrWarningMessage(null)
-                      }}
-                      className="p-2.5 border border-gray-200 rounded-xl hover:bg-gray-100 text-gray-600 transition"
+                      onClick={handleClearReceipt}
+                      className="p-2.5 border border-gray-200 rounded-xl hover:bg-gray-100 text-gray-600 transition cursor-pointer"
                       title="Clear image"
                     >
                       <RefreshCw className="w-4 h-4" />
@@ -511,6 +606,51 @@ export default function TransactionForm({
                 className="w-full p-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-emerald-500 outline-none text-sm"
               ></textarea>
             </div>
+
+            {/* Optional Receipt Attachment in Manual Mode */}
+            {mode === 'manual' && (
+              <div>
+                <label className="block text-sm font-medium text-gray-900 mb-1">
+                  Attach Receipt / Bill Photo (Optional)
+                </label>
+                {!preview ? (
+                  <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-gray-300 hover:border-emerald-400 hover:bg-emerald-50/40 cursor-pointer transition text-sm text-gray-600">
+                    <Paperclip className="w-4 h-4 text-emerald-600" />
+                    <span>Upload receipt or bill image</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                ) : (
+                  <div className="flex items-center justify-between p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={preview}
+                        alt="Attached receipt"
+                        className="w-12 h-12 rounded-lg object-cover border border-emerald-200 flex-shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-emerald-950 truncate">
+                          {file?.name || 'Receipt attached'}
+                        </p>
+                        <p className="text-[11px] text-emerald-700">Will be saved with transaction</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleClearReceipt}
+                      className="p-1.5 rounded-lg hover:bg-emerald-100 text-gray-500 cursor-pointer"
+                      title="Remove receipt"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Source indicator */}
             <div className="text-xs text-gray-500 flex items-center justify-between pt-1">

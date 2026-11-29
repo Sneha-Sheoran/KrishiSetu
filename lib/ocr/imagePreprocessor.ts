@@ -2,6 +2,7 @@ import sharp from 'sharp';
 
 export interface PreprocessingResult {
   processedBuffer: Buffer;
+  cleanBuffer: Buffer;
   mimeType: string;
   width: number;
   height: number;
@@ -37,7 +38,7 @@ export async function preprocessReceiptImage(
 
   let qualityScore = 1;
 
-  if (originalWidth < 600 || originalHeight < 600) {
+  if (originalWidth < 300 || originalHeight < 300) {
     qualityScore -= 0.25;
 
     warnings.push(
@@ -45,7 +46,7 @@ export async function preprocessReceiptImage(
     );
   }
 
-  if (originalWidth < 400 || originalHeight < 400) {
+  if (originalWidth < 180 || originalHeight < 180) {
     qualityScore -= 0.25;
 
     warnings.push(
@@ -53,32 +54,24 @@ export async function preprocessReceiptImage(
     );
   }
 
-  let pipeline = sharp(imageBuffer).rotate();
+  let basePipeline = sharp(imageBuffer).rotate();
 
   /*
-   * Gently enlarge small images.
+   * Upscale small/medium receipts so Tesseract sees crisp ~1400px+ characters.
    */
-  if (
-    originalWidth < 1400 &&
-    originalHeight < 1400
-  ) {
-    pipeline = pipeline.resize({
-      width: Math.round(originalWidth * 1.5),
-      height: Math.round(originalHeight * 1.5),
+  if (originalWidth < 1200) {
+    const scale = Math.min(3, Math.max(1.5, Math.ceil(1400 / originalWidth)));
+    basePipeline = basePipeline.resize({
+      width: Math.round(originalWidth * scale),
+      height: Math.round(originalHeight * scale),
       fit: 'inside',
       kernel: sharp.kernel.lanczos3,
     });
-  }
-
-  /*
-   * Prevent extremely large images from consuming
-   * excessive memory.
-   */
-  if (
+  } else if (
     originalWidth > 2400 ||
     originalHeight > 2400
   ) {
-    pipeline = pipeline.resize({
+    basePipeline = basePipeline.resize({
       width: 2200,
       height: 2200,
       fit: 'inside',
@@ -90,7 +83,13 @@ export async function preprocessReceiptImage(
     '[Image Preprocessor] Enhancing image for local OCR...'
   );
 
-  const processedBuffer = await pipeline
+  const cleanBuffer = await basePipeline
+    .clone()
+    .grayscale()
+    .png()
+    .toBuffer();
+
+  const processedBuffer = await basePipeline
     .grayscale()
     .normalise()
     .sharpen({
@@ -107,6 +106,7 @@ export async function preprocessReceiptImage(
 
   return {
     processedBuffer,
+    cleanBuffer,
     mimeType: 'image/png',
     width: originalWidth,
     height: originalHeight,
