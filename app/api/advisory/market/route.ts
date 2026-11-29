@@ -1,52 +1,43 @@
-import { NextResponse } from 'next/server';
+import { NextResponse } from 'next/server'
+import { getFilteredMandiPrices } from '@/lib/mandi/service'
+import { parseMandiFilterParams } from '@/lib/mandi/queryHelpers'
+
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
-  const commodity = searchParams.get('commodity') || 'Tomato';
-  
-  // Simulated Agmarknet / Market API response
-  // In production, this fetches from the actual Gov API using the backend key
   try {
-    // Simulate network delay
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    const { searchParams } = new URL(request.url)
+    const { params, forceRefresh } = parseMandiFilterParams(searchParams)
 
-    // Simulated stale/live status logic
-    const isLive = process.env.AGMARKNET_API_KEY ? true : false;
+    const result = await getFilteredMandiPrices({ ...params, forceRefresh })
 
-    const data = [
-      {
-        market: 'APMC Vashi',
-        district: 'Mumbai',
-        state: 'Maharashtra',
-        variety: 'Desi',
-        min_price: 1100,
-        max_price: 1300,
-        modal_price: 1200,
-        arrival_date: new Date().toISOString().split('T')[0]
-      },
-      {
-        market: 'APMC Pune',
-        district: 'Pune',
-        state: 'Maharashtra',
-        variety: 'Hybrid',
-        min_price: 1400,
-        max_price: 1800,
-        modal_price: 1600,
-        arrival_date: new Date().toISOString().split('T')[0]
-      }
-    ];
+    if (result.metadata.syncStatus === 'UNAVAILABLE' && result.records.length === 0) {
+      return NextResponse.json(
+        {
+          status: 'ERROR',
+          message: result.metadata.warning || 'Market data temporarily unavailable.',
+          metadata: result.metadata,
+          data: []
+        },
+        { status: 503 }
+      )
+    }
 
     return NextResponse.json({
       status: 'SUCCESS',
-      source: 'Agmarknet',
-      isLive,
-      last_updated: new Date().toISOString(),
-      data
-    });
-  } catch (error) {
+      source: result.metadata.sourceName,
+      isLive: result.metadata.syncStatus === 'UPDATED',
+      last_updated: result.metadata.apiRetrievedAt || result.metadata.cacheUpdatedAt,
+      metadata: result.metadata,
+      total: result.total,
+      data: result.records
+    })
+  } catch (err: unknown) {
+    console.error('[API /api/advisory/market] Error:', err)
     return NextResponse.json(
       { status: 'ERROR', message: 'Market data temporarily unavailable.' },
       { status: 503 }
-    );
+    )
   }
 }
